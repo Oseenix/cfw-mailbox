@@ -1,3 +1,4 @@
+import { logEvent } from "../lib/log";
 import { getRegistry } from "../registry/RegistryDO";
 import { ingestRaw, type IngestRawResult } from "./inbound";
 import { errorText, parseInboundRepairJob, type InboundRepairJob } from "./repair-job";
@@ -49,21 +50,21 @@ export async function handleInboundRepairBatch(batch: MessageBatch<unknown>, env
 	for (const message of batch.messages) {
 		const job = parseInboundRepairJob(message.body);
 		if (!job) {
-			console.error(JSON.stringify({ event: "inbound.repair_invalid", queueMessageId: message.id }));
+			logEvent("error", "inbound.repair_invalid", { queueMessageId: message.id });
 			message.ack();
 			continue;
 		}
 		const result = await repairInbound(env, job, ctx);
 		const log = { id: job.id, mailboxId: job.mailboxId, attempts: message.attempts };
 		if (result.status === "stored" || result.status === "duplicate") {
-			console.log(JSON.stringify({ event: "inbound.repaired", ...log, status: result.status }));
+			logEvent("info", "inbound.repaired", { ...log, status: result.status });
 			message.ack();
 		} else if (result.status === "lost") {
-			console.error(JSON.stringify({ event: "inbound.repair_lost", ...log, error: result.error }));
+			logEvent("error", "inbound.repair_lost", { ...log, error: result.error });
 			await getRegistry(env).recordInboundRepair(job, result.error);
 			message.ack();
 		} else {
-			console.error(JSON.stringify({ event: "inbound.repair_retry", ...log, error: result.error }));
+			logEvent("warn", "inbound.repair_retry", { ...log, error: result.error });
 			message.retry({ delaySeconds: Math.min(30 * 2 ** (message.attempts - 1), MAX_RETRY_DELAY_SECONDS) });
 		}
 	}
@@ -78,7 +79,7 @@ export async function handleInboundRepairDeadLetters(batch: MessageBatch<unknown
 	for (const message of batch.messages) {
 		const job = parseInboundRepairJob(message.body);
 		if (job) {
-			console.error(JSON.stringify({ event: "inbound.repair_dead_letter", id: job.id, mailboxId: job.mailboxId }));
+			logEvent("error", "inbound.repair_dead_letter", { id: job.id, mailboxId: job.mailboxId });
 			await registry.recordInboundRepair(job, RETRIES_EXHAUSTED);
 		}
 		message.ack();

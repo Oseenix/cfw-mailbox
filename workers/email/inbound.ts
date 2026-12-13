@@ -1,5 +1,6 @@
 import { domainOf, normalizeAddress } from "../../shared/address";
 import { contentHash } from "../lib/hash";
+import { logEvent } from "../lib/log";
 import { INLINE_HTML_LIMIT, messageKeys, TEXT_LIMIT } from "../mailbox/keys";
 import { getMailbox, MAX_REFERENCES, type IngestInput, type IngestResult } from "../mailbox/MailboxDO";
 import { SystemLabel } from "../mailbox/schema";
@@ -128,10 +129,10 @@ async function queueRepair(env: Env, envelope: InboundEnvelope, raw: RawMessage,
 	try {
 		await queue.send(job);
 	} catch (sendErr) {
-		console.error(JSON.stringify({ event: "inbound.repair_enqueue_failed", id: job.id, mailboxId: job.mailboxId, error, sendError: errorText(sendErr) }));
+		logEvent("error", "inbound.repair_enqueue_failed", { id: job.id, mailboxId: job.mailboxId, error, sendError: errorText(sendErr) });
 		return false;
 	}
-	console.error(JSON.stringify({ event: "inbound.repair_queued", id: job.id, mailboxId: job.mailboxId, error }));
+	logEvent("warn", "inbound.repair_queued", { id: job.id, mailboxId: job.mailboxId, error });
 	return true;
 }
 
