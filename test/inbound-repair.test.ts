@@ -5,10 +5,8 @@ import { handleInbound } from "../workers/email/inbound";
 import {
 	handleInboundRepairBatch,
 	handleInboundRepairDeadLetters,
-	INBOUND_REPAIR_DLQ,
-	INBOUND_REPAIR_QUEUE,
-	type InboundRepairJob,
 } from "../workers/email/repair";
+import { INBOUND_REPAIR_DLQ, INBOUND_REPAIR_QUEUE, type InboundRepairJob } from "../workers/email/repair-job";
 import { getMailbox } from "../workers/mailbox/MailboxDO";
 import { getRegistry } from "../workers/registry/RegistryDO";
 import { eml, inbound, makeMailbox, PNG } from "./helpers";
@@ -75,8 +73,8 @@ describe("inbound repair", () => {
 		expect(job.mailboxId).toBe(mb.id);
 		expect(await objects(mb)).toEqual([job.rawKey]);
 		expect(await getMailbox(env, mb.id).hasMessageRow(job.id)).toBe(false);
-		const pending = await call("/api/admin/jobs").then((r) => r.json<AdminJobs>());
-		expect(pending.inbound.counts.pending).toBeGreaterThanOrEqual(1);
+		// Pending work is only in the queue; the directory is not written on this path.
+		expect(await getRegistry(env).getInboundRepair(job.id)).toBeNull();
 
 		const { batch: b, messages } = batch(INBOUND_REPAIR_QUEUE, [job]);
 		await handleInboundRepairBatch(b, env);
@@ -129,7 +127,7 @@ describe("inbound repair", () => {
 		expect(messages[0]!.ack).not.toHaveBeenCalled();
 		expect(messages[0]!.retry).toHaveBeenCalledWith({ delaySeconds: 120 });
 		expect(await env.BUCKET.head(job.rawKey)).not.toBeNull();
-		await getRegistry(env).resolveInboundRepair(job.id);
+		expect(await getRegistry(env).getInboundRepair(job.id)).toBeNull();
 	});
 
 	it("parks dead letters for an admin to replay", async () => {
@@ -138,8 +136,9 @@ describe("inbound repair", () => {
 		await handleInboundRepairDeadLetters(batch(INBOUND_REPAIR_DLQ, [job]).batch, env);
 
 		const jobs = await call("/api/admin/jobs").then((r) => r.json<AdminJobs>());
-		const row = jobs.inbound.failed.find((entry) => entry.id === job.id);
-		expect(row).toMatchObject({ mailboxId: mb.id, address: mb.address, status: "failed", error: "R2 attachment upload failed" });
+		const row = jobs.inbound.rows.find((entry) => entry.id === job.id);
+		expect(row).toMatchObject({ mailboxId: mb.id, address: mb.address, error: expect.stringContaining("retries ran out") });
+		expect(jobs.inbound.failed).toBeGreaterThanOrEqual(1);
 
 		const res = await call(`/api/admin/inbound/${job.id}/replay`, { method: "POST" });
 		expect(res.status).toBe(200);
@@ -169,7 +168,7 @@ describe("inbound repair", () => {
 
 		expect(messages[0]!.ack).toHaveBeenCalled();
 		const jobs = await call("/api/admin/jobs").then((r) => r.json<AdminJobs>());
-		expect(jobs.inbound.failed.find((entry) => entry.id === job.id)).toMatchObject({ error: "Mailbox no longer exists", address: null });
+		expect(jobs.inbound.rows.find((entry) => entry.id === job.id)).toMatchObject({ error: "Mailbox no longer exists", address: null });
 		await getRegistry(env).resolveInboundRepair(job.id);
 	});
 });
@@ -192,9 +191,6 @@ describe("inbound without a repair path", () => {
 			"R2 attachment upload failed",
 		);
 		expect(await objects(mb)).toEqual([]);
-		const jobs = await call("/api/admin/jobs").then((r) => r.json<AdminJobs>());
-		expect(jobs.inbound.failed.some((entry) => entry.mailboxId === mb.id)).toBe(false);
-		expect(jobs.inbound.counts.pending).toBe(0);
 	});
 
 	it("rethrows without queueing when the raw copy cannot be stored", async () => {

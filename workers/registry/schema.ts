@@ -294,9 +294,9 @@ export const mailboxBackups = sqliteTable(
 );
 
 /**
- * Inbound messages accepted from Email Routing that are not filed yet: pending
- * while the repair queue retries, failed once it gave up. The queue carries the
- * work; this table is what the admin page lists, replays and discards.
+ * Inbound messages accepted from Email Routing that the repair queue gave up
+ * on. Pending work lives only in the queue; this table holds what an admin must
+ * replay or discard.
  */
 export const inboundRepairs = sqliteTable(
 	"inbound_repairs",
@@ -304,13 +304,12 @@ export const inboundRepairs = sqliteTable(
 		id: text("id").primaryKey(),
 		mailboxId: text("mailbox_id").notNull(),
 		job: text("job").notNull(),
-		status: text("status", { enum: ["pending", "failed"] }).notNull(),
-		error: text("error"),
+		error: text("error").notNull(),
 		size: integer("size").notNull(),
 		receivedAt: integer("received_at").notNull(),
 		updatedAt: integer("updated_at").notNull(),
 	},
-	(t) => [index("idx_inbound_repairs_status").on(t.status, t.updatedAt)],
+	(t) => [index("idx_inbound_repairs_updated").on(t.updatedAt)],
 );
 
 export const REGISTRY_MIGRATIONS: readonly Migration[] = [
@@ -628,19 +627,18 @@ export const REGISTRY_MIGRATIONS: readonly Migration[] = [
 		version: 18,
 		name: "inbound repairs",
 		sql: `
-			-- Accepted inbound mail the repair queue has not filed yet. The raw
-			-- message stays in R2 until the row is resolved or discarded.
+			-- Accepted inbound mail the repair queue gave up on. The raw message
+			-- stays in R2 until an admin replays or discards the row.
 			CREATE TABLE inbound_repairs (
 				id TEXT PRIMARY KEY,
 				mailbox_id TEXT NOT NULL,
 				job TEXT NOT NULL,
-				status TEXT NOT NULL CHECK (status IN ('pending', 'failed')),
-				error TEXT,
+				error TEXT NOT NULL,
 				size INTEGER NOT NULL,
 				received_at INTEGER NOT NULL,
 				updated_at INTEGER NOT NULL
 			);
-			CREATE INDEX idx_inbound_repairs_status ON inbound_repairs(status, updated_at);
+			CREATE INDEX idx_inbound_repairs_updated ON inbound_repairs(updated_at);
 		`,
 	},
 ];

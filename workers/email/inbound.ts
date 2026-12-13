@@ -6,7 +6,7 @@ import { SystemLabel } from "../mailbox/schema";
 import { notifyNewMail } from "../push/notify";
 import { getRegistry } from "../registry/RegistryDO";
 import type { Mailbox } from "../../shared/api";
-import type { InboundRepairJob } from "./repair";
+import { errorText, type InboundRepairJob } from "./repair-job";
 import { htmlToText, isNoReplyAddress, parseMessage, TRUSTED_AUTHSERV_ID, type ParsedMessage } from "./parse";
 import { parseDeliveryReport } from "./dsn";
 import { notifyReplyWebhook } from "./reply-webhook";
@@ -37,7 +37,21 @@ export interface InboundEnvelope {
 	receivedAt: number;
 }
 
-export type IngestOutcome = "stored" | "duplicate" | "full";
+/** The raw message as received, with the content hash deduplication uses. */
+export interface RawMessage {
+	bytes: Uint8Array;
+	hash: string;
+}
+
+export interface IngestRawResult {
+	outcome: "stored" | "duplicate" | "full";
+	/**
+	 * True when no stored message uses the raw object at the envelope's key, so the
+	 * caller should delete it. A queue redelivery or replay of a job that was
+	 * already filed finds its own message and keeps the object.
+	 */
+	rawUnused: boolean;
+}
 
 /**
  * Entry point for mail delivered by Cloudflare Email Routing: check the
@@ -62,8 +76,8 @@ export async function handleInbound(message: InboundMessage, env: Env, ctx?: Pic
 		return;
 	}
 
-	const raw = new Uint8Array(await new Response(message.raw).arrayBuffer());
-	const hash = await contentHash(raw);
+	const bytes = new Uint8Array(await new Response(message.raw).arrayBuffer());
+	const raw: RawMessage = { bytes, hash: await contentHash(bytes) };
 	const envelope: InboundEnvelope = {
 		id: crypto.randomUUID(),
 		mailbox: resolved.mailbox,
@@ -74,31 +88,27 @@ export async function handleInbound(message: InboundMessage, env: Env, ctx?: Pic
 	};
 	const rawKey = messageKeys(envelope.mailbox.id, envelope.id).raw;
 	// Until this succeeds nothing is kept, so a failure here is the sender's to retry.
-	await env.BUCKET.put(rawKey, raw, { httpMetadata: { contentType: "message/rfc822" } });
+	await env.BUCKET.put(rawKey, bytes, { httpMetadata: { contentType: "message/rfc822" } });
 
-	let outcome: IngestOutcome;
+	let result: IngestRawResult;
 	try {
-		outcome = await ingestRaw(env, raw, hash, envelope, ctx);
+		result = await ingestRaw(env, envelope, raw, ctx);
 	} catch (err) {
-		const queued = await queueRepair(env, envelope, hash, raw.byteLength, err);
-		if (queued) return;
+		if (await queueRepair(env, envelope, raw, err)) return;
 		await env.BUCKET.delete(rawKey).catch(() => {});
 		throw err;
 	}
-	if (outcome === "duplicate") await env.BUCKET.delete(rawKey);
-	if (outcome === "full") {
-		await env.BUCKET.delete(rawKey);
-		// A permanent refusal, so the sender gets a bounce instead of silent loss.
-		message.setReject("Mailbox is full");
-	}
+	if (result.rawUnused) await env.BUCKET.delete(rawKey);
+	// A permanent refusal, so the sender gets a bounce instead of silent loss.
+	if (result.outcome === "full") message.setReject("Mailbox is full");
 }
 
 /**
  * Hands a message whose raw bytes are already in R2 to the repair queue. False
  * when no queue is bound or the send failed; the caller then lets the sender retry.
  */
-async function queueRepair(env: Env, envelope: InboundEnvelope, hash: string, size: number, cause: unknown): Promise<boolean> {
-	const queue = env.INBOUND_REPAIR as Queue<InboundRepairJob> | undefined;
+async function queueRepair(env: Env, envelope: InboundEnvelope, raw: RawMessage, cause: unknown): Promise<boolean> {
+	const queue = env.INBOUND_REPAIR;
 	if (!queue) return false;
 	const job: InboundRepairJob = {
 		v: 1,
@@ -109,47 +119,40 @@ async function queueRepair(env: Env, envelope: InboundEnvelope, hash: string, si
 		envelopeTo: envelope.to,
 		deliveredTo: envelope.deliveredTo,
 		receivedAt: envelope.receivedAt,
-		contentHash: hash,
-		size,
+		contentHash: raw.hash,
+		size: raw.bytes.byteLength,
 	};
+	// The queue is the only record of pending work: the failure path touches no
+	// Durable Object, so an outage is not amplified onto the directory.
 	const error = errorText(cause);
-	const registry = getRegistry(env);
-	// Only for the admin view; the queue message is what carries the work. Written
-	// first so a fast consumer's resolve cannot be overtaken by this record.
-	await registry.recordInboundRepair(job, "pending", error).catch((recordErr) => console.warn("Inbound repair record failed", errorText(recordErr)));
 	try {
 		await queue.send(job);
 	} catch (sendErr) {
 		console.error(JSON.stringify({ event: "inbound.repair_enqueue_failed", id: job.id, mailboxId: job.mailboxId, error, sendError: errorText(sendErr) }));
-		await registry.resolveInboundRepair(job.id).catch(() => {});
 		return false;
 	}
 	console.error(JSON.stringify({ event: "inbound.repair_queued", id: job.id, mailboxId: job.mailboxId, error }));
 	return true;
 }
 
-export function errorText(err: unknown): string {
-	return (err instanceof Error ? err.message : String(err)).slice(0, 500);
-}
-
 /**
  * Parses a raw message that is already in R2 at the envelope's raw key and files
  * it in the mailbox: the one write path for Email Routing, the repair queue and
- * an admin replay. The raw object belongs to the caller; on "duplicate" or
- * "full" the caller decides whether to delete it. Every other object this
- * uploads is removed again if filing fails.
+ * an admin replay. The raw object is left in place; `rawUnused` says whether
+ * the caller should delete it. If this throws, the raw object is untouched and
+ * every other object it uploaded is removed again.
  */
 export async function ingestRaw(
 	env: Env,
-	raw: Uint8Array,
-	hash: string,
 	envelope: InboundEnvelope,
+	raw: RawMessage,
 	ctx?: Pick<ExecutionContext, "waitUntil">,
-): Promise<IngestOutcome> {
+): Promise<IngestRawResult> {
+	const { bytes, hash } = raw;
 	const mailboxEntry = envelope.mailbox;
 	const recipient = splitSubaddress(envelope.to);
 	const receivedAt = envelope.receivedAt;
-	const parsed = await parseMessage(raw, {
+	const parsed = await parseMessage(bytes, {
 		// A blank or whitespace-only value must not fall back to the sender's first header.
 		trustedAuthservId: env.AUTH_RESULTS_AUTHSERV_ID?.trim() || TRUSTED_AUTHSERV_ID,
 	}).catch((err) => {
@@ -192,7 +195,7 @@ export async function ingestRaw(
 	if (duplicate) {
 		await recordReport();
 		await handOff(parsed.messageId ?? hash);
-		return "duplicate";
+		return { outcome: "duplicate", rawUnused: !(await mailbox.hasMessageRow(envelope.id)) };
 	}
 
 	const id = envelope.id;
@@ -222,7 +225,7 @@ export async function ingestRaw(
 		html: htmlInR2 ? null : parsed.html,
 		htmlKey: htmlInR2 ? keys.html : null,
 		rawKey: keys.raw,
-		size: raw.byteLength,
+		size: bytes.byteLength,
 		authResults: parsed.authResults,
 		attachments: attachments.map(({ content: _content, ...a }) => ({ ...a, r2Key: keys.attachment(a.id) })),
 		labelIds: [SystemLabel.INBOX, SystemLabel.UNREAD],
@@ -244,12 +247,12 @@ export async function ingestRaw(
 	}
 	if (result.status === "full") {
 		if (uploaded.length) await env.BUCKET.delete(uploaded);
-		return "full";
+		return { outcome: "full", rawUnused: true };
 	}
 	if (result.status === "duplicate") {
 		if (uploaded.length) await env.BUCKET.delete(uploaded);
 		await handOff(id);
-		return "duplicate";
+		return { outcome: "duplicate", rawUnused: true };
 	}
 
 	// The message is stored now: nothing below may fail the delivery or delete its files.
@@ -279,7 +282,7 @@ export async function ingestRaw(
 		if (ctx) ctx.waitUntil(notified);
 		else await notified.catch((err) => console.warn("Push notification failed", String(err)));
 	}
-	return "stored";
+	return { outcome: "stored", rawUnused: false };
 }
 
 /**

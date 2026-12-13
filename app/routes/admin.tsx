@@ -1143,15 +1143,14 @@ function OperationsSection() {
 	}
 
 	const pending = jobs.data
-		? jobs.data.inbound.counts.pending +
-			jobs.data.backups.counts.queued +
+		? jobs.data.backups.counts.queued +
 			jobs.data.backups.counts.running +
 			jobs.data.imports.running +
 			jobs.data.webhooks.counts.pending +
 			jobs.data.outbox.queued
 		: 0;
 	const failed = jobs.data
-		? jobs.data.inbound.counts.failed +
+		? jobs.data.inbound.failed +
 			jobs.data.backups.counts.failed +
 			jobs.data.imports.failed +
 			jobs.data.webhooks.counts.failed +
@@ -1195,9 +1194,7 @@ function OperationsSection() {
 					{jobs.isError && <p className="text-muted-foreground text-xs">Couldn't load jobs: {jobs.error.message}</p>}
 					{jobs.data && (
 						<ul className="grid gap-1 text-xs">
-							<li>
-								Inbound repairs: {jobs.data.inbound.counts.pending} pending, {jobs.data.inbound.counts.failed} failed
-							</li>
+							<li>Inbound repairs: {jobs.data.inbound.failed} failed</li>
 							<li>
 								Backups: {jobs.data.backups.counts.queued} queued, {jobs.data.backups.counts.running} running,{" "}
 								{jobs.data.backups.counts.failed} failed
@@ -1216,18 +1213,18 @@ function OperationsSection() {
 				</div>
 			</div>
 
-			{jobs.data && jobs.data.inbound.failed.length > 0 && (
+			{jobs.data && jobs.data.inbound.rows.length > 0 && (
 				<div className="mt-4 border-t pt-3">
 					<h3 className="mb-1 text-xs font-medium">Inbound mail not filed</h3>
 					<p className="text-muted-foreground mb-2 text-xs">
 						Accepted from Email Routing, kept in R2, but the repair queue gave up. Replay after fixing the cause, or discard.
 					</p>
 					<ul className="grid gap-1 text-xs">
-						{jobs.data.inbound.failed.map((row) => (
+						{jobs.data.inbound.rows.map((row) => (
 							<li key={row.id} className="flex items-center gap-2">
 								<span className="min-w-0 flex-1">
 									<span className="font-medium">{row.address ?? "Deleted mailbox"}</span>{" "}
-									<span className="text-muted-foreground">{row.error ?? "Filing failed."}</span>
+									<span className="text-muted-foreground">{row.error}</span>
 								</span>
 								<span className="text-muted-foreground shrink-0">{formatRelativeShort(row.receivedAt)}</span>
 								<Button

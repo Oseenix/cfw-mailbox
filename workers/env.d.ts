@@ -36,6 +36,11 @@ interface CfwMailboxSecrets {
 	EVENTS_SETUP_TOKEN?: string;
 	/** The Cloudflare account that owns the delivery-events queue. */
 	CLOUDFLARE_ACCOUNT_ID?: string;
+	/**
+	 * Inbound repair queue producer. Optional: a deployment that removes the binding
+	 * from wrangler.jsonc keeps sender retries only.
+	 */
+	INBOUND_REPAIR?: Queue<import("./email/repair-job").InboundRepairJob>;
 }
 interface Env extends CfwMailboxSecrets {}
 declare namespace Cloudflare {

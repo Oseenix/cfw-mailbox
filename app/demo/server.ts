@@ -246,7 +246,7 @@ export function createDemoServer(world: DemoWorld) {
 		],
 	}));
 	on("GET", "/admin/jobs", (): AdminJobs => ({
-		inbound: { counts: { pending: 0, failed: 0 }, failed: [] },
+		inbound: { failed: 0, rows: [] },
 		backups: { counts: { queued: 0, running: 0, failed: 0 }, failed: [] },
 		imports: { running: 0, failed: 0, mailboxes: [], truncated: false },
 		webhooks: { counts: { pending: 0, failed: 0 }, failed: [] },

@@ -782,7 +782,7 @@ admin.post("/inbound/:id/replay", async (c) => {
 	if (!job) throw new HttpError(404, "Inbound message not found");
 	const result = await repairInbound(c.env, job, c.executionCtx);
 	if (result.status === "stored" || result.status === "duplicate") await registry.resolveInboundRepair(job.id);
-	else await registry.recordInboundRepair(job, "failed", result.error);
+	else await registry.recordInboundRepair(job, result.error);
 	await audit(c, "inbound.replayed", job.id, { mailboxId: job.mailboxId, status: result.status });
 	return c.json<InboundReplayResult>({ status: result.status, error: "error" in result ? result.error : null });
 });
@@ -792,9 +792,9 @@ admin.delete("/inbound/:id", async (c) => {
 	const registry = getRegistry(c.env);
 	const job = await registry.getInboundRepair(c.req.param("id"));
 	if (!job) throw new HttpError(404, "Inbound message not found");
-	const mailbox = await registry.getMailbox(job.mailboxId);
 	// A message filed after all keeps its raw copy; only an unused one is deleted.
-	if (!mailbox || !(await getMailbox(c.env, job.mailboxId).hasMessageRow(job.id))) await c.env.BUCKET.delete(job.rawKey);
+	const filed = (await registry.getMailbox(job.mailboxId)) !== null && (await getMailbox(c.env, job.mailboxId).hasMessageRow(job.id));
+	if (!filed) await c.env.BUCKET.delete(job.rawKey);
 	await registry.resolveInboundRepair(job.id);
 	await audit(c, "inbound.discarded", job.id, { mailboxId: job.mailboxId, size: job.size });
 	return c.body(null, 204);

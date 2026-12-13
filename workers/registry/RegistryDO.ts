@@ -80,7 +80,7 @@ import {
 	webhookEndpoints,
 } from "./schema";
 import { splitSubaddress } from "../email/subaddress";
-import type { InboundRepairJob } from "../email/repair";
+import type { InboundRepairJob } from "../email/repair-job";
 
 /** How many audit entries are kept; older rows are pruned on write. */
 const AUDIT_LOG_LIMIT = 5000;
@@ -1792,8 +1792,8 @@ export class RegistryDO extends DurableObject<Env> {
 
 	// ---- Inbound repairs ---------------------------------------------------
 
-	/** Records or updates a repair job. A null error keeps the last one seen. */
-	async recordInboundRepair(job: InboundRepairJob, status: "pending" | "failed", error: string | null): Promise<void> {
+	/** Parks a repair job the queue cannot finish, or updates its error after a failed replay. */
+	async recordInboundRepair(job: InboundRepairJob, error: string): Promise<void> {
 		const now = Date.now();
 		this.db
 			.insert(inboundRepairs)
@@ -1801,16 +1801,12 @@ export class RegistryDO extends DurableObject<Env> {
 				id: job.id,
 				mailboxId: job.mailboxId,
 				job: JSON.stringify(job),
-				status,
 				error,
 				size: job.size,
 				receivedAt: job.receivedAt,
 				updatedAt: now,
 			})
-			.onConflictDoUpdate({
-				target: inboundRepairs.id,
-				set: { status, error: sql`coalesce(${error}, ${inboundRepairs.error})`, updatedAt: now },
-			})
+			.onConflictDoUpdate({ target: inboundRepairs.id, set: { error, updatedAt: now } })
 			.run();
 	}
 
@@ -1824,19 +1820,12 @@ export class RegistryDO extends DurableObject<Env> {
 	}
 
 	async inboundRepairJobView(limit = 10): Promise<AdminJobs["inbound"]> {
-		const counts = { pending: 0, failed: 0 };
+		const total = this.db.select({ n: sql<number>`count(*)` }).from(inboundRepairs).get();
 		const rows = this.db
-			.select({ status: inboundRepairs.status, n: sql<number>`count(*)` })
-			.from(inboundRepairs)
-			.groupBy(inboundRepairs.status)
-			.all();
-		for (const row of rows) counts[row.status] = Number(row.n);
-		const failed = this.db
 			.select({
 				id: inboundRepairs.id,
 				mailboxId: inboundRepairs.mailboxId,
 				address: mailboxes.address,
-				status: inboundRepairs.status,
 				error: inboundRepairs.error,
 				size: inboundRepairs.size,
 				receivedAt: inboundRepairs.receivedAt,
@@ -1844,11 +1833,10 @@ export class RegistryDO extends DurableObject<Env> {
 			})
 			.from(inboundRepairs)
 			.leftJoin(mailboxes, eq(inboundRepairs.mailboxId, mailboxes.id))
-			.where(eq(inboundRepairs.status, "failed"))
 			.orderBy(desc(inboundRepairs.updatedAt), desc(inboundRepairs.id))
 			.limit(Math.min(Math.max(Math.trunc(limit), 1), 50))
 			.all();
-		return { counts, failed };
+		return { failed: Number(total?.n ?? 0), rows };
 	}
 
 	async getWebhookDelivery(id: string): Promise<WebhookDelivery | null> {

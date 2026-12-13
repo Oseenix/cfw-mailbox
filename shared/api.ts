@@ -403,14 +403,13 @@ export interface AdminWebhookFailure {
 	updatedAt: number;
 }
 
-/** An inbound message that was accepted but could not be filed yet. */
+/** An accepted inbound message the repair queue gave up on. */
 export interface AdminInboundRepair {
 	id: string;
 	mailboxId: string;
 	/** The mailbox's current address, or null when it was deleted. */
 	address: string | null;
-	status: "pending" | "failed";
-	error: string | null;
+	error: string;
 	size: number;
 	receivedAt: number;
 	updatedAt: number;
@@ -424,9 +423,10 @@ export interface InboundReplayResult {
 
 /** GET /api/admin/jobs: a bounded view of background work and failures. */
 export interface AdminJobs {
+	/** Pending repairs are only in the queue; see its backlog in the Cloudflare dashboard. */
 	inbound: {
-		counts: { pending: number; failed: number };
-		failed: AdminInboundRepair[];
+		failed: number;
+		rows: AdminInboundRepair[];
 	};
 	backups: {
 		counts: { queued: number; running: number; failed: number };
