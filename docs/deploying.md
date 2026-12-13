@@ -63,8 +63,16 @@ The Worker consumes the queue declared in `wrangler.jsonc`:
 }
 ```
 
-That entry names the queue the Worker's `queue()` handler reads. There is no
-`EMAIL_EVENTS` Env binding and no producer binding: the sending domains publish
+The same `queues` block also declares the inbound repair queue: a producer
+binding `INBOUND_REPAIR`, its consumer and a consumer for its dead-letter queue
+(`cfw-mailbox-inbound-repair` and `cfw-mailbox-inbound-repair-dlq`). Inbound
+mail that reaches R2 but cannot be filed goes there instead of being bounced
+back to the sender for a retry; see [How it works](architecture.md). Remove the
+producer binding to keep sender retries only. `scripts/setup-queues.mjs`
+creates these queues too.
+
+The events entry names the queue the Worker's `queue()` handler reads. There is no
+`EMAIL_EVENTS` Env binding and no producer binding for it: the sending domains publish
 to the queue through their Email Service subscription, not through the Worker.
 
 The deployment needs one queue, one dead-letter queue and one event

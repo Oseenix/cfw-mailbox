@@ -101,6 +101,8 @@ export const AUDIT_ACTIONS = [
 	"webhook.secret_rotated",
 	"webhook.tested",
 	"webhook.delivery_retried",
+	"inbound.replayed",
+	"inbound.discarded",
 	"backup.created",
 	"backup.settings",
 	"backup.deleted",
@@ -401,8 +403,31 @@ export interface AdminWebhookFailure {
 	updatedAt: number;
 }
 
+/** An inbound message that was accepted but could not be filed yet. */
+export interface AdminInboundRepair {
+	id: string;
+	mailboxId: string;
+	/** The mailbox's current address, or null when it was deleted. */
+	address: string | null;
+	status: "pending" | "failed";
+	error: string | null;
+	size: number;
+	receivedAt: number;
+	updatedAt: number;
+}
+
+/** POST /api/admin/inbound/:id/replay: what filing the message again did. */
+export interface InboundReplayResult {
+	status: "stored" | "duplicate" | "retry" | "lost";
+	error: string | null;
+}
+
 /** GET /api/admin/jobs: a bounded view of background work and failures. */
 export interface AdminJobs {
+	inbound: {
+		counts: { pending: number; failed: number };
+		failed: AdminInboundRepair[];
+	};
 	backups: {
 		counts: { queued: number; running: number; failed: number };
 		failed: MailboxBackup[];

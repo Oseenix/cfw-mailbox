@@ -29,6 +29,7 @@ import { toast } from "sonner";
 import type {
 	AdminHealth,
 	AdminJobs,
+	InboundReplayResult,
 	Alias,
 	AuditEntry,
 	BackupData,
@@ -1072,6 +1073,26 @@ function OperationsSection() {
 		void queryClient.invalidateQueries({ queryKey: adminKeys.jobs });
 	};
 
+	const replay = useMutation({
+		mutationFn: (id: string) => apiFetch<InboundReplayResult>(`/admin/inbound/${encodeURIComponent(id)}/replay`, { method: "POST" }),
+		onSuccess: (result) => {
+			if (result.status === "stored") toast("Message filed.");
+			else if (result.status === "duplicate") toast("Message was already filed.");
+			else toast.error(`Still not filed: ${result.error ?? "unknown error"}`);
+			void queryClient.invalidateQueries({ queryKey: adminKeys.jobs });
+		},
+		onError: (err) => toast.error(err.message),
+	});
+	const [discarding, setDiscarding] = useState<string | null>(null);
+	const discard = useMutation({
+		mutationFn: (id: string) => apiFetch(`/admin/inbound/${encodeURIComponent(id)}`, { method: "DELETE" }),
+		onSuccess: () => {
+			toast("Message discarded.");
+			void queryClient.invalidateQueries({ queryKey: adminKeys.jobs });
+		},
+		onError: (err) => toast.error(err.message),
+	});
+
 	const failures: FailureRow[] = [];
 	if (jobs.data) {
 		for (const backup of jobs.data.backups.failed) {
@@ -1122,14 +1143,19 @@ function OperationsSection() {
 	}
 
 	const pending = jobs.data
-		? jobs.data.backups.counts.queued +
+		? jobs.data.inbound.counts.pending +
+			jobs.data.backups.counts.queued +
 			jobs.data.backups.counts.running +
 			jobs.data.imports.running +
 			jobs.data.webhooks.counts.pending +
 			jobs.data.outbox.queued
 		: 0;
 	const failed = jobs.data
-		? jobs.data.backups.counts.failed + jobs.data.imports.failed + jobs.data.webhooks.counts.failed + jobs.data.outbox.failed
+		? jobs.data.inbound.counts.failed +
+			jobs.data.backups.counts.failed +
+			jobs.data.imports.failed +
+			jobs.data.webhooks.counts.failed +
+			jobs.data.outbox.failed
 		: 0;
 
 	return (
@@ -1170,6 +1196,9 @@ function OperationsSection() {
 					{jobs.data && (
 						<ul className="grid gap-1 text-xs">
 							<li>
+								Inbound repairs: {jobs.data.inbound.counts.pending} pending, {jobs.data.inbound.counts.failed} failed
+							</li>
+							<li>
 								Backups: {jobs.data.backups.counts.queued} queued, {jobs.data.backups.counts.running} running,{" "}
 								{jobs.data.backups.counts.failed} failed
 							</li>
@@ -1186,6 +1215,50 @@ function OperationsSection() {
 					)}
 				</div>
 			</div>
+
+			{jobs.data && jobs.data.inbound.failed.length > 0 && (
+				<div className="mt-4 border-t pt-3">
+					<h3 className="mb-1 text-xs font-medium">Inbound mail not filed</h3>
+					<p className="text-muted-foreground mb-2 text-xs">
+						Accepted from Email Routing, kept in R2, but the repair queue gave up. Replay after fixing the cause, or discard.
+					</p>
+					<ul className="grid gap-1 text-xs">
+						{jobs.data.inbound.failed.map((row) => (
+							<li key={row.id} className="flex items-center gap-2">
+								<span className="min-w-0 flex-1">
+									<span className="font-medium">{row.address ?? "Deleted mailbox"}</span>{" "}
+									<span className="text-muted-foreground">{row.error ?? "Filing failed."}</span>
+								</span>
+								<span className="text-muted-foreground shrink-0">{formatRelativeShort(row.receivedAt)}</span>
+								<Button
+									variant="outline"
+									size="sm"
+									onClick={() => replay.mutate(row.id)}
+									disabled={replay.isPending || discard.isPending}
+								>
+									Replay
+								</Button>
+								<Button
+									variant="ghost"
+									size="sm"
+									onClick={() => setDiscarding(row.id)}
+									disabled={replay.isPending || discard.isPending}
+								>
+									Discard
+								</Button>
+							</li>
+						))}
+					</ul>
+					<ConfirmDialog
+						open={discarding !== null}
+						onOpenChange={(o) => !o && setDiscarding(null)}
+						title="Discard this message?"
+						description="Its raw copy is deleted from R2 and it cannot be recovered."
+						confirmLabel="Discard"
+						onConfirm={() => discard.mutate(discarding!)}
+					/>
+				</div>
+			)}
 
 			{jobs.data && (
 				<div className="mt-4 border-t pt-3">
@@ -1360,6 +1433,8 @@ const AUDIT_LABELS: Record<AuditEntry["action"], string> = {
 	"webhook.secret_rotated": "Rotated a webhook secret",
 	"webhook.tested": "Tested a webhook",
 	"webhook.delivery_retried": "Retried a webhook delivery",
+	"inbound.replayed": "Replayed an inbound message",
+	"inbound.discarded": "Discarded an inbound message",
 	"backup.created": "Created a snapshot",
 	"backup.settings": "Changed the backup schedule",
 	"backup.deleted": "Deleted a snapshot",

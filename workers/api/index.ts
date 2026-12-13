@@ -5,6 +5,7 @@ import {
 	MAIL_MERGE_LIMITS,
 	type AdminHealth,
 	type AdminJobs,
+	type InboundReplayResult,
 	type ApiToken,
 	type ApprovalCount,
 	type ApprovalDetail,
@@ -83,6 +84,7 @@ import { eventRoutes } from "./events";
 import { emailEventSetupStatus, removeEmailEventSubscription, subscribeEmailEvents } from "./events-setup";
 import { getSetupStatus } from "./setup";
 import { adminJobs } from "./jobs";
+import { repairInbound } from "../email/repair";
 import { webhookRoutes } from "./webhooks";
 import { parseVCards, toVCards } from "../../shared/vcard";
 import { pushRoutes } from "./push";
@@ -772,6 +774,31 @@ admin.get("/setup", async (c) => c.json(await getSetupStatus(c.env)));
 
 /** Bounded background-work counts and the newest failures. */
 admin.get("/jobs", async (c) => c.json<AdminJobs>(await adminJobs(c.env)));
+
+/** Files an accepted inbound message again through the live delivery path. */
+admin.post("/inbound/:id/replay", async (c) => {
+	const registry = getRegistry(c.env);
+	const job = await registry.getInboundRepair(c.req.param("id"));
+	if (!job) throw new HttpError(404, "Inbound message not found");
+	const result = await repairInbound(c.env, job, c.executionCtx);
+	if (result.status === "stored" || result.status === "duplicate") await registry.resolveInboundRepair(job.id);
+	else await registry.recordInboundRepair(job, "failed", result.error);
+	await audit(c, "inbound.replayed", job.id, { mailboxId: job.mailboxId, status: result.status });
+	return c.json<InboundReplayResult>({ status: result.status, error: "error" in result ? result.error : null });
+});
+
+/** Drops an inbound message that cannot be filed, with its raw copy in R2. */
+admin.delete("/inbound/:id", async (c) => {
+	const registry = getRegistry(c.env);
+	const job = await registry.getInboundRepair(c.req.param("id"));
+	if (!job) throw new HttpError(404, "Inbound message not found");
+	const mailbox = await registry.getMailbox(job.mailboxId);
+	// A message filed after all keeps its raw copy; only an unused one is deleted.
+	if (!mailbox || !(await getMailbox(c.env, job.mailboxId).hasMessageRow(job.id))) await c.env.BUCKET.delete(job.rawKey);
+	await registry.resolveInboundRepair(job.id);
+	await audit(c, "inbound.discarded", job.id, { mailboxId: job.mailboxId, size: job.size });
+	return c.body(null, 204);
+});
 
 /**
  * Email Service event subscriptions. The operator sets EVENTS_SETUP_TOKEN and

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Creates the Queues that Cloudflare Email Service events use.
+ * Creates the Queues that Cloudflare Email Service events and inbound repairs use.
  *
  * Queues are account resources, so a Worker cannot create them at runtime.
  * `pnpm run deploy` runs this before `wrangler deploy`, and it is safe to re-run.
@@ -8,7 +8,12 @@
  */
 import { execFileSync } from "node:child_process";
 
-const QUEUES = ["cfw-mailbox-email-events", "cfw-mailbox-email-events-dlq"];
+const QUEUES = [
+	"cfw-mailbox-email-events",
+	"cfw-mailbox-email-events-dlq",
+	"cfw-mailbox-inbound-repair",
+	"cfw-mailbox-inbound-repair-dlq",
+];
 
 if (process.env.SKIP_QUEUE_SETUP === "1") {
 	console.log("Queue setup skipped (SKIP_QUEUE_SETUP=1).");

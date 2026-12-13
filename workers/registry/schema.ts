@@ -293,6 +293,26 @@ export const mailboxBackups = sqliteTable(
 	(t) => [index("idx_mailbox_backups_mailbox").on(t.mailboxId, t.createdAt), index("idx_mailbox_backups_status").on(t.status)],
 );
 
+/**
+ * Inbound messages accepted from Email Routing that are not filed yet: pending
+ * while the repair queue retries, failed once it gave up. The queue carries the
+ * work; this table is what the admin page lists, replays and discards.
+ */
+export const inboundRepairs = sqliteTable(
+	"inbound_repairs",
+	{
+		id: text("id").primaryKey(),
+		mailboxId: text("mailbox_id").notNull(),
+		job: text("job").notNull(),
+		status: text("status", { enum: ["pending", "failed"] }).notNull(),
+		error: text("error"),
+		size: integer("size").notNull(),
+		receivedAt: integer("received_at").notNull(),
+		updatedAt: integer("updated_at").notNull(),
+	},
+	(t) => [index("idx_inbound_repairs_status").on(t.status, t.updatedAt)],
+);
+
 export const REGISTRY_MIGRATIONS: readonly Migration[] = [
 	{
 		version: 1,
@@ -602,6 +622,25 @@ export const REGISTRY_MIGRATIONS: readonly Migration[] = [
 				expires_at INTEGER NOT NULL
 			);
 			CREATE INDEX idx_event_streams_user ON event_streams(user_email);
+		`,
+	},
+	{
+		version: 18,
+		name: "inbound repairs",
+		sql: `
+			-- Accepted inbound mail the repair queue has not filed yet. The raw
+			-- message stays in R2 until the row is resolved or discarded.
+			CREATE TABLE inbound_repairs (
+				id TEXT PRIMARY KEY,
+				mailbox_id TEXT NOT NULL,
+				job TEXT NOT NULL,
+				status TEXT NOT NULL CHECK (status IN ('pending', 'failed')),
+				error TEXT,
+				size INTEGER NOT NULL,
+				received_at INTEGER NOT NULL,
+				updated_at INTEGER NOT NULL
+			);
+			CREATE INDEX idx_inbound_repairs_status ON inbound_repairs(status, updated_at);
 		`,
 	},
 ];

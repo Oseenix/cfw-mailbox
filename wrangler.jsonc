@@ -23,8 +23,21 @@
 	// Cloudflare Email Service delivery events (delivered, bounced, complained…)
 	// are published to this queue by an event subscription on each sending domain.
 	// The operator creates the queue and the dead-letter queue; see docs/deploying.md.
+	//
+	// Inbound mail whose raw message is in R2 but could not be filed in its mailbox
+	// goes to the inbound repair queue instead of bouncing back to the sender for a
+	// retry. Remove the producer to keep the sender-retry behaviour only.
 	"queues": {
+		"producers": [{ "binding": "INBOUND_REPAIR", "queue": "cfw-mailbox-inbound-repair" }],
 		"consumers": [
+			{
+				"queue": "cfw-mailbox-inbound-repair",
+				"max_batch_size": 10,
+				"max_retries": 8,
+				"dead_letter_queue": "cfw-mailbox-inbound-repair-dlq"
+			},
+			// Retries ran out: park the job for an admin to replay (Admin → Operations).
+			{ "queue": "cfw-mailbox-inbound-repair-dlq", "max_batch_size": 10, "max_retries": 10 },
 			{
 				"queue": "cfw-mailbox-email-events",
 				"max_batch_size": 20,

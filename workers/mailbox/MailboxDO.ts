@@ -747,6 +747,11 @@ export class MailboxDO extends DurableObject<Env> {
 		return rows.some((row) => !contentHashValue || row.content_hash === contentHashValue);
 	}
 
+	/** True when a message with this internal ID is stored, so its R2 objects are in use. */
+	async hasMessageRow(id: string): Promise<boolean> {
+		return this.sql.exec("SELECT 1 FROM messages WHERE id = ? LIMIT 1", id).toArray().length > 0;
+	}
+
 	/** Whether a message with the same bytes and no Message-ID is already stored. */
 	async hasContentHash(hash: string): Promise<boolean> {
 		return (

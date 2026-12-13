@@ -2,6 +2,7 @@ import { api } from "./api";
 import { importApi } from "./api/import";
 import { handleEmailEventBatch } from "./email/events";
 import { handleInbound } from "./email/inbound";
+import { handleInboundRepairBatch, handleInboundRepairDeadLetters, INBOUND_REPAIR_DLQ, INBOUND_REPAIR_QUEUE } from "./email/repair";
 import { withSecurityHeaders } from "./lib/security-headers";
 import { handleMcp } from "./mcp";
 import { getRegistry } from "./registry/RegistryDO";
@@ -37,7 +38,9 @@ export function createWorker(fallback: Fallback) {
 		async email(message, env, ctx) {
 			await handleInbound(message, env, ctx);
 		},
-		async queue(batch: MessageBatch<unknown>, env: Env) {
+		async queue(batch: MessageBatch<unknown>, env: Env, ctx: ExecutionContext) {
+			if (batch.queue === INBOUND_REPAIR_QUEUE) return handleInboundRepairBatch(batch, env, ctx);
+			if (batch.queue === INBOUND_REPAIR_DLQ) return handleInboundRepairDeadLetters(batch, env);
 			// Cloudflare Email Service delivery events arrive here. The consumer
 			// binding is documented in docs/deploying.md.
 			await handleEmailEventBatch(batch, env);

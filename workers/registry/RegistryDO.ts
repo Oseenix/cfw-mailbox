@@ -65,6 +65,7 @@ import {
 	deletedMailboxes,
 	domains,
 	eventStreams,
+	inboundRepairs,
 	mailboxBackups,
 	mailboxes,
 	mailboxMembers,
@@ -79,6 +80,7 @@ import {
 	webhookEndpoints,
 } from "./schema";
 import { splitSubaddress } from "../email/subaddress";
+import type { InboundRepairJob } from "../email/repair";
 
 /** How many audit entries are kept; older rows are pruned on write. */
 const AUDIT_LOG_LIMIT = 5000;
@@ -104,6 +106,8 @@ const ACTIVITY_AUDIT_ACTIONS = new Set<AuditAction>([
 	"mail.downloaded",
 	"webhook.tested",
 	"webhook.delivery_retried",
+	"inbound.replayed",
+	"inbound.discarded",
 ]);
 
 function auditCategory(action: AuditAction): AuditCategory {
@@ -1783,6 +1787,67 @@ export class RegistryDO extends DurableObject<Env> {
 				endpointName: row.endpointName ?? "Deleted endpoint",
 				type: row.type as WebhookEventType,
 			}));
+		return { counts, failed };
+	}
+
+	// ---- Inbound repairs ---------------------------------------------------
+
+	/** Records or updates a repair job. A null error keeps the last one seen. */
+	async recordInboundRepair(job: InboundRepairJob, status: "pending" | "failed", error: string | null): Promise<void> {
+		const now = Date.now();
+		this.db
+			.insert(inboundRepairs)
+			.values({
+				id: job.id,
+				mailboxId: job.mailboxId,
+				job: JSON.stringify(job),
+				status,
+				error,
+				size: job.size,
+				receivedAt: job.receivedAt,
+				updatedAt: now,
+			})
+			.onConflictDoUpdate({
+				target: inboundRepairs.id,
+				set: { status, error: sql`coalesce(${error}, ${inboundRepairs.error})`, updatedAt: now },
+			})
+			.run();
+	}
+
+	async resolveInboundRepair(id: string): Promise<void> {
+		this.db.delete(inboundRepairs).where(eq(inboundRepairs.id, id)).run();
+	}
+
+	async getInboundRepair(id: string): Promise<InboundRepairJob | null> {
+		const row = this.db.select({ job: inboundRepairs.job }).from(inboundRepairs).where(eq(inboundRepairs.id, id)).get();
+		return row ? (JSON.parse(row.job) as InboundRepairJob) : null;
+	}
+
+	async inboundRepairJobView(limit = 10): Promise<AdminJobs["inbound"]> {
+		const counts = { pending: 0, failed: 0 };
+		const rows = this.db
+			.select({ status: inboundRepairs.status, n: sql<number>`count(*)` })
+			.from(inboundRepairs)
+			.groupBy(inboundRepairs.status)
+			.all();
+		for (const row of rows) counts[row.status] = Number(row.n);
+		const failed = this.db
+			.select({
+				id: inboundRepairs.id,
+				mailboxId: inboundRepairs.mailboxId,
+				address: mailboxes.address,
+				status: inboundRepairs.status,
+				error: inboundRepairs.error,
+				size: inboundRepairs.size,
+				receivedAt: inboundRepairs.receivedAt,
+				updatedAt: inboundRepairs.updatedAt,
+			})
+			.from(inboundRepairs)
+			.leftJoin(mailboxes, eq(inboundRepairs.mailboxId, mailboxes.id))
+			.where(eq(inboundRepairs.status, "failed"))
+			.orderBy(desc(inboundRepairs.updatedAt), desc(inboundRepairs.id))
+			.limit(Math.min(Math.max(Math.trunc(limit), 1), 50))
+			.all();
 		return { counts, failed };
 	}
 

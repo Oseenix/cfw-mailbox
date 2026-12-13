@@ -13,7 +13,8 @@ const FAILED_ROW_LIMIT = 10;
  */
 export async function adminJobs(env: Env): Promise<AdminJobs> {
 	const registry = getRegistry(env);
-	const [backups, webhooks, directory] = await Promise.all([
+	const [inbound, backups, webhooks, directory] = await Promise.all([
+		registry.inboundRepairJobView(FAILED_ROW_LIMIT),
 		registry.backupJobView(FAILED_ROW_LIMIT),
 		registry.webhookJobView(FAILED_ROW_LIMIT),
 		registry.listMailboxAddresses(MAILBOX_SCAN_LIMIT),
@@ -36,6 +37,7 @@ export async function adminJobs(env: Env): Promise<AdminJobs> {
 	}
 
 	return {
+		inbound,
 		backups,
 		imports: {
 			running: importMailboxes.reduce((total, entry) => total + entry.running, 0),
